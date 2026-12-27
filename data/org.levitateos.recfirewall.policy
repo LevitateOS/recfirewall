@@ -7,7 +7,8 @@
   <!-- The Firewall page runs /usr/bin/recfirewall through pkexec, with the
        command as its first word: polkit can match the program and that word,
        no more. "state" and "check" only read, and keep the password for a few
-       minutes. Everything else asks each time. -->
+       minutes. "change" asks each time, and polkit asks its general question,
+       each time, before every other command. -->
   <action id="org.levitateos.recfirewall.state">
     <description>See which firewall rules are active and what was refused</description>
     <message>The administrator password is needed to look at the firewall</message>
@@ -39,5 +40,6 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/recfirewall</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">change</annotate>
   </action>
 </policyconfig>

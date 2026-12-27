@@ -23,6 +23,8 @@ use crate::file;
 use crate::opening::{covered, Opening};
 use crate::paths::paths;
 
+pub use settings::{ssh_ports, ssh_settings_readable};
+
 /// The service whose replies the fixed rules let in.
 const FIXED: &str = "dhcpv6-client";
 
@@ -157,12 +159,18 @@ fn move_settings() -> anyhow::Result<()> {
     for line in &left {
         text += &format!("{}\n", clean(line));
     }
-    file::write(&left_path(), &text)?;
-    // The last step: with it, the move is done.
+    // With this mark the move is done, so it comes right after the openings: a
+    // move made again would open what was closed since.
     file::write(
         &done_path(),
         "# The open ports of firewalld were taken over into recfirewall.toml. While this\n# file is here, that does not happen again.\n",
     )?;
+    if let Err(error) = file::write(&left_path(), &text) {
+        eprintln!(
+            "The settings of firewalld were taken over, but {} cannot be written: {error}. It would have said:\n{text}",
+            left_path().display()
+        );
+    }
     Ok(())
 }
 

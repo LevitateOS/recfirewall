@@ -88,13 +88,17 @@ pub fn hold() -> anyhow::Result<()> {
     // From here on the three signals wait until they are asked for.
     let signals = wait_for_signals();
     fs::create_dir_all(&paths().run_dir)?;
-    fs::create_dir_all(&paths().state_dir)?;
-    // Everybody may read this file, and only root may lock it.
+    // It holds copies only: a full or read-only /var does not keep the rules
+    // from being loaded.
+    if let Err(error) = fs::create_dir_all(&paths().state_dir) {
+        eprintln!("{} cannot be made: {error}.", paths().state_dir.display());
+    }
+    // For root alone: whoever can open it can hold a lock on it.
     let alone = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o644)
+        .mode(0o600)
         .open(paths().run_dir.join("service.lock"))?;
     let whole = whole_file(libc::F_WRLCK);
     // SAFETY: a valid descriptor and a valid struct flock.
@@ -307,7 +311,7 @@ fn no_service(why: impl Into<String>) -> Error {
     let log = if fs::exists("/run/systemd/system").unwrap_or(false) {
         "sudo journalctl -b -u recfirewall"
     } else {
-        "sudo rc-service recfirewall status"
+        "sudo grep 'recfirewall: ' /var/log/messages"
     };
     Error::new(
         Kind::Service,
@@ -338,7 +342,18 @@ fn other_program(service: libc::pid_t) -> bool {
 /// way. The rules stay in the kernel meanwhile. Returns whether it did either.
 pub fn ensure_running() -> Result<bool> {
     let action = match running() {
-        Some(pid) if !other_program(pid) => return Ok(false),
+        Some(pid) if !other_program(pid) => {
+            // It may still be at its first start, which can write the file.
+            // It says how it went after that.
+            let end = Instant::now() + LIMIT;
+            while !report().is_some_and(|report| report.pid == pid) {
+                if running() != Some(pid) || Instant::now() >= end {
+                    return Err(no_service("The service recfirewall does not answer."));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return Ok(false);
+        }
         Some(_) => "restart",
         None => "start",
     };

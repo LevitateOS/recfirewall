@@ -297,6 +297,15 @@ pub fn more_can_come(here: &[String]) -> bool {
             .is_ok_and(|all| all.flatten().any(|device| card(&device.path())))
 }
 
+/// Whether this account may read all of the SSH server's settings.
+pub fn ssh_settings_readable() -> bool {
+    let folder = beside("ssh");
+    files(&folder.join("sshd_config.d")).is_ok_and(|mut all| {
+        all.push(folder.join("sshd_config"));
+        all.iter().all(|path| text(path).is_ok())
+    })
+}
+
 /// The ports the SSH server listens on.
 pub fn ssh_ports() -> Vec<u16> {
     let folder = beside("ssh");

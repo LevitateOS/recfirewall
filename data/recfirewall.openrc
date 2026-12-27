@@ -14,9 +14,24 @@ error_logger="logger -t recfirewall -p daemon.info"
 respawn_delay=2
 # No start is refused for good.
 respawn_max=0
+# Of root's rights the service has the one to change the network, and it gains
+# no new ones: every other capability is named here, to take it away.
+capabilities="!cap_chown,!cap_dac_override,!cap_dac_read_search,!cap_fowner,!cap_fsetid"
+capabilities="$capabilities,!cap_kill,!cap_setgid,!cap_setuid,!cap_setpcap,!cap_linux_immutable"
+capabilities="$capabilities,!cap_net_bind_service,!cap_net_broadcast,!cap_net_raw,!cap_ipc_lock"
+capabilities="$capabilities,!cap_ipc_owner,!cap_sys_module,!cap_sys_rawio,!cap_sys_chroot"
+capabilities="$capabilities,!cap_sys_ptrace,!cap_sys_pacct,!cap_sys_admin,!cap_sys_boot"
+capabilities="$capabilities,!cap_sys_nice,!cap_sys_resource,!cap_sys_time,!cap_sys_tty_config"
+capabilities="$capabilities,!cap_mknod,!cap_lease,!cap_audit_write,!cap_audit_control"
+capabilities="$capabilities,!cap_setfcap,!cap_mac_override,!cap_mac_admin,!cap_syslog"
+capabilities="$capabilities,!cap_wake_alarm,!cap_block_suspend,!cap_audit_read,!cap_perfmon"
+capabilities="$capabilities,!cap_bpf,!cap_checkpoint_restore"
+no_new_privs=yes
 
 depend() {
 	need localmount
+	# What it says goes to the system log.
+	use logger
 	after modules
 	before net
 }
@@ -85,8 +100,10 @@ start_post() {
 		sleep 0.1
 		i=$((i + 1))
 	done
+	# It goes on trying. To fail here would have OpenRC note it as stopped, and
+	# then `stop` and `reload` would do nothing.
 	eerror "The firewall rules are not loaded"
-	return 1
+	return 0
 }
 
 reload() {

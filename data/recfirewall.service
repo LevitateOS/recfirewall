@@ -23,7 +23,6 @@ TimeoutStartSec=90
 # When it stops, the rules stay in force.
 RuntimeDirectory=recfirewall
 RuntimeDirectoryPreserve=yes
-StateDirectory=recfirewall
 
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
@@ -36,8 +35,10 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 # /etc: at its first start it takes the open ports over from firewalld.
+# /var/lib: it makes its folder there itself, so that a full or read-only /var
+# does not stop the start, as StateDirectory= would.
 ProtectSystem=strict
-ReadWritePaths=/etc
+ReadWritePaths=/etc -/var/lib
 ProtectHome=yes
 ProtectClock=yes
 ProtectControlGroups=yes

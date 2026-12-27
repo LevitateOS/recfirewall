@@ -428,19 +428,30 @@ fn plan(text: &str, wish: &Wish, preview: bool) -> Result<Plan> {
                     .map(|l| l.port)
                     .filter(|p| port.covers(p) && ssh(p))
                     .collect();
-                let usual = Port {
-                    proto: Proto::Tcp,
-                    first: 22,
-                    last: 22,
-                };
-                if port.covers(&usual) {
-                    ports.push(usual);
+                // The usual one, and those the SSH server's settings name.
+                for first in crate::firewalld::ssh_ports().into_iter().chain([22]) {
+                    let named = Port {
+                        proto: Proto::Tcp,
+                        first,
+                        last: first,
+                    };
+                    if port.covers(&named) {
+                        ports.push(named);
+                    }
                 }
-                if ports
-                    .iter()
-                    .any(|ssh| !others.iter().any(|o| o.port.covers(ssh)))
-                {
+                let closes = |p: &Port| !others.iter().any(|o| o.port.covers(p));
+                if ports.iter().any(closes) {
                     said.push("This is the way in over SSH: nobody new can sign in over the network then. A connection that is already there goes on, and can open it again.".into());
+                } else if listeners.iter().any(|l| {
+                    l.port.proto == Proto::Tcp
+                        && port.covers(&l.port)
+                        && closes(&l.port)
+                        && !l.this_computer_only()
+                        && l.program == crate::sockets::UNKNOWN
+                }) && !crate::firewalld::ssh_settings_readable()
+                {
+                    // A question before a change is asked without root.
+                    said.push("Which program listens there cannot be seen without administrator rights: it may be the way in over SSH.".into());
                 }
             }
             (new, exact)

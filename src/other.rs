@@ -276,6 +276,9 @@ impl Walk<'_> {
                 let end = match kind {
                     "accept" => End::Accept,
                     "drop" | "reject" => End::Refuse,
+                    // What `iptables -j REJECT` becomes. Other targets, such as
+                    // one that only writes to the log, are passed over.
+                    "xt" if body["type"] == "target" && body["name"] == "REJECT" => End::Refuse,
                     "return" if holds == Is::Yes => return End::Falls,
                     "vmap" => {
                         // Which of its verdicts counts is not followed.
