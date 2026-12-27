@@ -31,11 +31,10 @@ start_pre() {
 firewalld_processes() {
 	local dir ours word first
 	ours=$(readlink /proc/self/ns/net)
-	for dir in /proc/[0-9]*; do
-		case "$(tr '\0' ' ' 2>/dev/null <"$dir/cmdline")" in
-			*python*firewalld*) ;;
-			*) continue ;;
-		esac
+	# One look at all command lines. This runs at every boot, and a look at each
+	# process by itself took two new processes for every one there is.
+	for dir in $(grep -lsF firewalld /proc/[0-9]*/cmdline); do
+		dir=${dir%/cmdline}
 		[ "$(stat -c %u "$dir" 2>/dev/null)" = 0 ] || continue
 		[ "$(readlink "$dir/ns/net" 2>/dev/null)" = "$ours" ] || continue
 		first=yes
