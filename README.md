@@ -261,6 +261,8 @@ exists.
   in the same way. Nothing has to remember what the rules were.
 - **What was refused** is carried over from the old table to the new one.
 - **SIGHUP** makes the service load the file. A mistake leaves the rules in force.
+- **After an update** the running service is still the old program. The next `change`
+  or `load` sees that and starts it again first. The rules stay in the kernel meanwhile.
 - **Containers and virtual machines** are known by their bridge: one with a name that
   Podman, Docker or libvirt give (`podman*`, `cni-podman*`, `docker*`, `br-*`, `virbr*`).
   What comes from such a bridge may go out, and its guests reach DNS and DHCP of this
@@ -333,7 +335,7 @@ For real connections, give the namespace a `veth` pair to a second one. Add
 | `RECFIREWALL_FIREWALLD_ETC` | `/etc/firewalld`. NetworkManager's connections are looked for beside it, in `NetworkManager/system-connections`, and the SSH server's ports in `ssh` |
 | `RECFIREWALL_FIREWALLD_USR` | `/usr/lib/firewalld` |
 | `RECFIREWALL_NFT` | The program `nft`, to see what happens when it is missing or fails |
-| `RECFIREWALL_START_SERVICE` | `systemctl start` or `rc-service start`: a program, without arguments, that starts `recfirewall hold` in the background and returns. Set it in a test that needs `change` to start the service, so that it never asks the init system outside. It starts with an empty environment, so it has to set these variables itself |
+| `RECFIREWALL_START_SERVICE` | `systemctl start` or `rc-service start`, and `restart` after an update: a program, without arguments, that stops a `recfirewall hold` that runs, starts it in the background and returns. Set it in a test that needs `change` to start the service, so that it never asks the init system outside. It starts with an empty environment, so it has to set these variables itself |
 
 **The computer's own root ignores all of them.** They count only for an account
 without root and for root inside a user namespace, neither of which gains anything by

@@ -319,19 +319,37 @@ fn no_service(why: impl Into<String>) -> Error {
     )
 }
 
-/// Starts the service if it does not run. Returns whether it did.
+/// Whether this process runs another program file than the service does: after
+/// an update the service keeps the one it was started with.
+fn other_program(service: libc::pid_t) -> bool {
+    let file = |process: String| {
+        fs::metadata(format!("/proc/{process}/exe"))
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    matches!(
+        (file(service.to_string()), file("self".into())),
+        (Some(theirs), Some(ours)) if theirs != ours
+    )
+}
+
+/// Starts the service if it does not run, and starts it again if it runs
+/// another program file than this command, which may write the rules another
+/// way. The rules stay in the kernel meanwhile. Returns whether it did either.
 pub fn ensure_running() -> Result<bool> {
-    if running().is_some() {
-        return Ok(false);
-    }
+    let action = match running() {
+        Some(pid) if !other_program(pid) => return Ok(false),
+        Some(_) => "restart",
+        None => "start",
+    };
     let mut command = if let Some(program) = &paths().start_service {
         Command::new(program)
     } else {
         let systemd = fs::exists("/run/systemd/system").unwrap_or(false);
         let (name, arguments) = if systemd {
-            ("systemctl", ["start", "recfirewall.service"])
+            ("systemctl", [action, "recfirewall.service"])
         } else {
-            ("rc-service", ["recfirewall", "start"])
+            ("rc-service", ["recfirewall", action])
         };
         let program = nft::program(name).ok_or_else(|| {
             no_service(format!(

@@ -34,7 +34,7 @@ pub fn tables(items: &[Value]) -> Vec<OtherTable> {
             let ports = own
                 .iter()
                 .filter_map(|body| body["expr"].as_array())
-                .filter(|expr| publishes(expr))
+                .filter(|expr| publishes(expr) && !from_here_only(expr))
                 .flat_map(|expr| ports_of(expr))
                 .collect::<BTreeSet<_>>();
             OtherTable {
@@ -72,6 +72,20 @@ fn publishes(expr: &[Value]) -> bool {
     expr.iter().filter_map(object).any(|(kind, body)| {
         matches!(kind, "dnat" | "redirect")
             || (kind == "xt" && matches!(body["name"].as_str(), Some("DNAT" | "REDIRECT")))
+    })
+}
+
+/// A rule for a loopback address only, which no other device can send to.
+fn from_here_only(expr: &[Value]) -> bool {
+    expr.iter().filter_map(|item| item.get("match")).any(|m| {
+        let right = &m["right"];
+        m["left"]["payload"]["field"] == "daddr"
+            && m["op"] == "=="
+            && right["prefix"]["addr"]
+                .as_str()
+                .or_else(|| right.as_str())
+                .and_then(|address| address.parse::<IpAddr>().ok())
+                .is_some_and(|address| address.is_loopback())
     })
 }
 
