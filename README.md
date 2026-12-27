@@ -5,8 +5,8 @@ reach this computer, from where and why. recfirewall turns it into one table of
 nftables rules, and a small service holds that table, so that no other program can
 change or wipe it. It replaces firewalld on LevitateOS, EmberOS and AcornOS.
 
-The design is in [docs/recfirewall.md](../../docs/recfirewall.md), the standard it
-is tested against in [docs/recfirewall-tests.md](../../docs/recfirewall-tests.md).
+The design is in [docs/recfirewall.md](https://github.com/LevitateOS/LevitateOS/blob/master/docs/recfirewall.md), the standard it
+is tested against in [docs/recfirewall-tests.md](https://github.com/LevitateOS/LevitateOS/blob/master/docs/recfirewall-tests.md).
 This file is the contract that recmcp, recweb, the desktop page, the recipes and
 the tests build on.
 
