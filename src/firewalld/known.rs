@@ -1,5 +1,9 @@
 //! What firewalld's names stand for. Its own files under /usr are gone when
 //! the settings are taken over: they went with its package.
+//!
+//! The names, ports and zone settings are facts read from the service and zone
+//! files of firewalld (https://github.com/firewalld/firewalld, GPL-2.0-or-later).
+//! No text or code of firewalld is copied here.
 
 /// The ports of its services. `@multicast` is for discovery only, `@multicast4`
 /// the same over IPv4. What has a colon has no counterpart here: `helper` is

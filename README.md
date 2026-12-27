@@ -1,14 +1,44 @@
 # recfirewall
 
 A firewall your AI can manage. One file, `/etc/recfirewall.toml`, says what may
-reach this computer, from where and why. recfirewall turns it into one table of
-nftables rules, and a small service holds that table, so that no other program can
-change or wipe it. It replaces firewalld on LevitateOS, EmberOS and AcornOS.
+reach this computer, from where and why. New connections to anything else are
+refused. Ping is answered, and ports that a container program publishes are its
+own affair: recfirewall lists them.
 
-The design is in [docs/recfirewall.md](https://github.com/LevitateOS/LevitateOS/blob/master/docs/recfirewall.md), the standard it
-is tested against in [docs/recfirewall-tests.md](https://github.com/LevitateOS/LevitateOS/blob/master/docs/recfirewall-tests.md).
-This file is the contract that recmcp, recweb, the desktop page, the recipes and
-the tests build on.
+```sh
+recfirewall                                    # what can reach this computer now, and why
+sudo recfirewall change open 8096/tcp --from private --why "Jellyfin for the television"
+recfirewall check 8096/tcp --from 192.168.1.20 # why can this device not connect?
+sudo recfirewall change close 8096/tcp
+```
+
+Answers are in plain words, or JSON with `--json`, and an error says what is
+wrong, with the next step where there is one. So a person and an agent use the
+same commands. recfirewall turns the file into one table of nftables rules, and a
+small service holds that table, so that no other program can change or wipe it.
+
+It is made to take the place of firewalld on
+[LevitateOS](https://github.com/LevitateOS/LevitateOS), EmberOS and AcornOS, and
+takes over firewalld's settings at its first start. LevitateOS 1.3 and EmberOS
+1.3 still use firewalld; no published release has recfirewall yet.
+
+## Get and build it
+
+recfirewall is built inside the LevitateOS repository, with the crates it shares.
+You need Rust 1.93 or newer.
+
+```sh
+git clone --recurse-submodules https://github.com/LevitateOS/LevitateOS.git
+cd LevitateOS
+cargo build --release -p recfirewall
+```
+
+The program is `target/release/recfirewall`. "Files" says where it and the files
+in `data/` go. To try it without root and without touching your own firewall, see
+"Running it in a namespace".
+
+The design is in [docs/recfirewall.md](https://github.com/LevitateOS/LevitateOS/blob/master/docs/recfirewall.md).
+The rest of this page is the reference for programs that call recfirewall.
 
 ## Commands
 
@@ -310,10 +340,12 @@ SSH stays open, everything else stays closed, and `state` says so.
 
 ## Running it in a namespace
 
-No root is needed, and the computer's own firewall is not touched:
+No root is needed, and the computer's own firewall is not touched. Run it in the
+LevitateOS folder after the build:
 
 ```sh
 unshare -Urnm sh -c '
+  PATH=$PWD/target/release:$PATH
   T=$(mktemp -d); ip link set lo up
   export RECFIREWALL_CONFIG=$T/recfirewall.toml RECFIREWALL_STATE_DIR=$T/lib \
          RECFIREWALL_RUN_DIR=$T/run RECFIREWALL_FIREWALLD_ETC=$T/firewalld
@@ -342,3 +374,12 @@ without root and for root inside a user namespace, neither of which gains anythi
 them. So a caller that gets this program run as root, by sudo, pkexec or otherwise, can
 not point it at other files, whatever variables come along. A test as real root uses
 `unshare -m` and bind mounts instead, or `unshare -Ur` as above.
+
+## Licence
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at
+your option.
+
+The names and ports of firewalld's services and zones in `src/firewalld/known.rs`
+were read from [firewalld](https://github.com/firewalld/firewalld); no text or
+code of firewalld is included.

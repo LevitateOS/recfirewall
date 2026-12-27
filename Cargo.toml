@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "A firewall your AI can manage: one file says what may reach this computer, from where and why"
+repository = "https://github.com/LevitateOS/recfirewall"
 
 [[bin]]
 name = "recfirewall"
