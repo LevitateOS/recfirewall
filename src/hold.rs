@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -73,9 +73,37 @@ fn whole_file(kind: libc::c_int) -> libc::flock {
     lock
 }
 
+/// Opens a lock file without following symlinks and enforces 0600 permissions
+/// (and root ownership when running as root) so unprivileged users cannot hold
+/// it open read-only to DoS the service.
+fn open_lock(path: &Path) -> io::Result<File> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    // SAFETY: `file` is a valid open descriptor.
+    if unsafe { libc::fchmod(file.as_raw_fd(), 0o600) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `geteuid` only reads a number; `file` is a valid open descriptor.
+    if unsafe { libc::geteuid() } == 0
+        && unsafe { libc::fchown(file.as_raw_fd(), 0, 0) } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 /// The process of the running service.
 pub fn running() -> Option<libc::pid_t> {
-    let file = File::open(paths().run_dir.join("service.lock")).ok()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(paths().run_dir.join("service.lock"))
+        .ok()?;
     let mut lock = whole_file(libc::F_RDLCK);
     // SAFETY: `lock` is a valid struct flock that the call fills in.
     let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) };
@@ -94,12 +122,7 @@ pub fn hold() -> anyhow::Result<()> {
         eprintln!("{} cannot be made: {error}.", paths().state_dir.display());
     }
     // For root alone: whoever can open it can hold a lock on it.
-    let alone = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(paths().run_dir.join("service.lock"))?;
+    let alone = open_lock(&paths().run_dir.join("service.lock"))?;
     let whole = whole_file(libc::F_WRLCK);
     // SAFETY: a valid descriptor and a valid struct flock.
     if unsafe { libc::fcntl(alone.as_raw_fd(), libc::F_SETLK, &raw const whole) } != 0 {
@@ -277,13 +300,7 @@ pub fn one_at_a_time() -> Result<File> {
     };
     fs::create_dir_all(&paths().run_dir).map_err(failed)?;
     // For root alone: whoever can open it can hold the lock.
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(paths().run_dir.join("change.lock"))
-        .map_err(failed)?;
+    let file = open_lock(&paths().run_dir.join("change.lock")).map_err(failed)?;
     let end = Instant::now() + LIMIT;
     // SAFETY: a valid descriptor.
     while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {

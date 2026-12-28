@@ -44,16 +44,18 @@ pub fn elements(text: &str) -> anyhow::Result<Vec<Element>> {
     let mut rest = text;
     while let Some(start) = rest.find('<') {
         rest = &rest[start..];
+        let mut skipped = false;
         for (begin, end) in [("<!--", "-->"), ("<?", "?>"), ("<!", ">")] {
-            if rest.starts_with(begin) {
-                let at = rest
+            if let Some(after) = rest.strip_prefix(begin) {
+                let at = after
                     .find(end)
                     .ok_or_else(|| anyhow!("a comment has no end"))?;
-                rest = &rest[at + end.len()..];
+                rest = &after[at + end.len()..];
+                skipped = true;
                 break;
             }
         }
-        if !rest.starts_with('<') || rest.starts_with("<!") || rest.starts_with("<?") {
+        if skipped {
             continue;
         }
         rest = &rest[1..];
@@ -88,9 +90,11 @@ pub fn elements(text: &str) -> anyhow::Result<Vec<Element>> {
                 rest = after;
                 break false;
             }
-            let (name, after) = rest
-                .split_once('=')
+            let eq = rest
+                .find(['=', '>', '<'])
+                .filter(|&i| rest.as_bytes()[i] == b'=')
                 .ok_or_else(|| anyhow!("<{}> cannot be read", element.name))?;
+            let (name, after) = (&rest[..eq], &rest[eq + 1..]);
             let after = after.trim_start();
             let quote = after
                 .chars()

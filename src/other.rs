@@ -85,7 +85,7 @@ fn from_here_only(expr: &[Value]) -> bool {
                 .as_str()
                 .or_else(|| right.as_str())
                 .and_then(|address| address.parse::<IpAddr>().ok())
-                .is_some_and(|address| address.is_loopback())
+                .is_some_and(|address| address.to_canonical().is_loopback())
     })
 }
 

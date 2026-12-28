@@ -227,7 +227,8 @@ fn v6_only() -> HashSet<(Port, u64)> {
                         break;
                     }
                     if u16::from_ne_bytes([more[2], more[3]]) == INET_DIAG_SKV6ONLY
-                        && more.get(4).is_some_and(|only| *only != 0)
+                        && length >= 5
+                        && more[4] != 0
                     {
                         found.insert((
                             Port {
@@ -265,13 +266,9 @@ fn address_of(text: &str) -> Option<IpAddr> {
         .map(|v6| Ipv6Addr::from(v6).into())
 }
 
-/// Formats `/proc/{pid}/{leaf}\0` into a stack buffer with no heap allocation.
-fn proc_pid_path(pid: u32, leaf: &[u8]) -> [u8; 32] {
-    let mut buf = [0u8; 32];
-    let prefix = b"/proc/";
-    let mut pos = prefix.len();
-    buf[..pos].copy_from_slice(prefix);
-
+/// Formats `{pid}\0` into a stack buffer with no heap allocation.
+fn pid_cstr(pid: u32) -> [u8; 16] {
+    let mut buf = [0u8; 16];
     let mut digits = [0u8; 10];
     let mut n = pid;
     let mut d = digits.len();
@@ -284,14 +281,52 @@ fn proc_pid_path(pid: u32, leaf: &[u8]) -> [u8; 32] {
         }
     }
     let num = &digits[d..];
-    buf[pos..pos + num.len()].copy_from_slice(num);
-    pos += num.len();
-    buf[pos] = b'/';
-    pos += 1;
-    buf[pos..pos + leaf.len()].copy_from_slice(leaf);
-    pos += leaf.len();
-    buf[pos] = 0;
+    buf[..num.len()].copy_from_slice(num);
+    buf[num.len()] = 0;
     buf
+}
+
+fn read_comm_at(pid_fd: &OwnedFd) -> String {
+    // SAFETY: `pid_fd` is an open directory fd and `c"comm"` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            pid_fd.as_raw_fd(),
+            c"comm".as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return UNKNOWN.to_owned();
+    }
+    // SAFETY: `fd` is a valid, freshly opened descriptor owned solely by us.
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut buf = [0u8; 256];
+    let mut len = 0usize;
+    while len < buf.len() {
+        // SAFETY: `file` is valid and `buf[len..]` is writable.
+        let n = unsafe {
+            libc::read(
+                file.as_raw_fd(),
+                buf[len..].as_mut_ptr().cast(),
+                buf.len() - len,
+            )
+        };
+        if n > 0 {
+            len += n as usize;
+        } else if n < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {
+            continue;
+        } else {
+            break;
+        }
+    }
+    let read = clean(std::str::from_utf8(&buf[..len]).unwrap_or_default().trim());
+    if read.is_empty() {
+        UNKNOWN.to_owned()
+    } else {
+        read
+    }
 }
 
 fn parse_socket_inode(target: &[u8]) -> Option<u64> {
@@ -338,13 +373,39 @@ fn names(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
         .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
         .collect();
     pids.sort_unstable();
+    // SAFETY: `c"/proc"` is NUL-terminated.
+    let proc_fd = unsafe {
+        libc::open(
+            c"/proc".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if proc_fd < 0 {
+        return names;
+    }
+    // SAFETY: `proc_fd` is a valid, freshly opened descriptor owned solely by us.
+    let proc_fd = unsafe { OwnedFd::from_raw_fd(proc_fd) };
     'pids: for pid in pids {
-        let fd_path = proc_pid_path(pid, b"fd");
-        // SAFETY: `fd_path` is NUL-terminated; `fdopendir` takes ownership of `dir_fd` on success.
+        let pid_name = pid_cstr(pid);
+        // SAFETY: `proc_fd` is open and `pid_name` is NUL-terminated.
+        let pid_fd = unsafe {
+            libc::openat(
+                proc_fd.as_raw_fd(),
+                pid_name.as_ptr().cast(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if pid_fd < 0 {
+            continue;
+        }
+        // SAFETY: `pid_fd` is a valid, freshly opened descriptor owned solely by us.
+        let pid_fd = unsafe { OwnedFd::from_raw_fd(pid_fd) };
+        // SAFETY: `pid_fd` is open and `c"fd"` is NUL-terminated; `fdopendir` takes ownership of `dir_fd` on success.
         let dir_fd = unsafe {
-            libc::open(
-                fd_path.as_ptr().cast(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            libc::openat(
+                pid_fd.as_raw_fd(),
+                c"fd".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
         if dir_fd < 0 {
@@ -389,16 +450,7 @@ fn names(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
             let name = match &comm {
                 Some(cached) => cached.clone(),
                 None => {
-                    let read = clean(
-                        fs::read_to_string(format!("/proc/{pid}/comm"))
-                            .unwrap_or_default()
-                            .trim(),
-                    );
-                    let resolved = if read.is_empty() {
-                        UNKNOWN.to_owned()
-                    } else {
-                        read
-                    };
+                    let resolved = read_comm_at(&pid_fd);
                     comm = Some(resolved.clone());
                     resolved
                 }

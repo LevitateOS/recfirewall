@@ -3,8 +3,8 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use toml_edit::{
     Array, ArrayOfTables, DocumentMut, ImDocument, InlineTable, Item, Table, TableLike, Value,
@@ -372,31 +372,75 @@ fn document(text: &str) -> Read<DocumentMut> {
     })
 }
 
+fn random_hex() -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        // SAFETY: `bytes[filled..]` is valid writable memory of length `bytes.len() - filled`.
+        let got = unsafe {
+            libc::getrandom(
+                bytes[filled..].as_mut_ptr().cast(),
+                bytes.len() - filled,
+                0,
+            )
+        };
+        if got < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        filled += got as usize;
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
 /// Writes `text` in one step, with the owner and the mode the file has.
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let folder = path.parent().unwrap_or(Path::new("/"));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let new = folder.join(format!(".{name}.new"));
-    match fs::remove_file(&new) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let written = (|| {
-        let mut file = fs::OpenOptions::new()
+    let mut created: Option<(PathBuf, fs::File)> = None;
+    for _ in 0..16 {
+        let candidate = folder.join(format!(".{name}.{}.tmp", random_hex()?));
+        match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&new)?;
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let (new, mut file) = created.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create unique temporary file",
+        )
+    })?;
+    let written = (|| {
         file.write_all(text.as_bytes())?;
         let mode = match fs::metadata(path) {
             Ok(old) => {
                 if (old.uid(), old.gid()) != file.metadata().map(|new| (new.uid(), new.gid()))? {
                     fchown(&file, Some(old.uid()), Some(old.gid()))?;
                 }
-                old.permissions()
+                PermissionsExt::from_mode(old.mode() & 0o666)
             }
-            Err(_) => std::os::unix::fs::PermissionsExt::from_mode(0o644),
+            Err(_) => PermissionsExt::from_mode(0o644),
         };
         file.set_permissions(mode)?;
         file.sync_all()?;

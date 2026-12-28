@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -103,8 +103,28 @@ fn files(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_xml_text(path: &Path) -> anyhow::Result<Option<String>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("{} cannot be read", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_XML_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("{} cannot be read", path.display()))?;
+    if bytes.len() as u64 > MAX_XML_BYTES {
+        return Err(
+            Stock(format!("{} cannot be read (file is larger than 4 MiB)", path.display())).into(),
+        );
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 fn xml(path: &Path) -> anyhow::Result<Option<Vec<Element>>> {
-    let Some(text) = text(path)? else {
+    let Some(text) = read_xml_text(path)? else {
         return Ok(None);
     };
     match elements(&text) {

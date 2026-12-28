@@ -44,10 +44,11 @@ pub fn paths() -> &'static Paths {
     })
 }
 
-/// The computer's own root never follows a variable, so nobody who may only
-/// run this program as root can point it at files of their own. Everybody else
-/// has no more rights than they came with: an ordinary account, and root of a
-/// user namespace, which is where the tests run.
+/// The computer's own root — or any process outside a user namespace that still
+/// holds effective capabilities — never follows a variable, so nobody who may
+/// only run this program with raised rights can point it at files of their own.
+/// Everybody else has no more rights than they came with: an ordinary account,
+/// and root of a user namespace, which is where the tests run.
 fn follows_variables() -> bool {
     // SAFETY: both calls only read a number.
     let (root, raised) = unsafe { (libc::geteuid() == 0, libc::getauxval(libc::AT_SECURE) != 0) };
@@ -58,7 +59,23 @@ fn follows_variables() -> bool {
     let own_namespace = std::fs::read_to_string("/proc/self/uid_map").is_ok_and(|map| {
         !map.trim().is_empty() && !map.split_whitespace().eq(["0", "0", "4294967295"])
     });
-    !root || own_namespace
+    if own_namespace {
+        return true;
+    }
+    !root && has_no_effective_caps()
+}
+
+/// Whether `/proc/self/status` reports an all-zero `CapEff` mask.
+/// Fails closed if status cannot be read or parsed.
+fn has_no_effective_caps() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return false;
+    };
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .map(str::trim)
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b == b'0'))
 }
 
 pub fn is_root() -> bool {
