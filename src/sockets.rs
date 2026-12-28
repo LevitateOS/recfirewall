@@ -63,13 +63,16 @@ pub fn listeners() -> Vec<Listener> {
     ] {
         let text = fs::read_to_string(format!("/proc/self/net/{table}")).unwrap_or_default();
         for line in text.lines().skip(1) {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let (Some(local), Some(inode)) = (fields.get(1), fields.get(9)) else {
+            let mut fields = line.split_whitespace();
+            let Some(local) = fields.nth(1) else {
                 continue;
             };
-            if fields.get(3) != Some(&state) {
+            if fields.nth(1) != Some(state) {
                 continue;
             }
+            let Some(inode) = fields.nth(5) else {
+                continue;
+            };
             let Some((address, port)) = local.split_once(':') else {
                 continue;
             };
@@ -90,8 +93,19 @@ pub fn listeners() -> Vec<Listener> {
             }
         }
     }
-    let v6_only = v6_only();
-    let names = names(&found.iter().map(|(_, _, inode)| *inode).collect());
+    let has_v6_any = found
+        .iter()
+        .any(|(address, _, _)| matches!(address, IpAddr::V6(v6) if v6.is_unspecified()));
+    let v6_only = if has_v6_any {
+        v6_only()
+    } else {
+        HashSet::new()
+    };
+    let inodes: HashSet<u64> = found
+        .iter()
+        .filter_map(|(_, _, inode)| (*inode != 0).then_some(*inode))
+        .collect();
+    let names = names(&inodes);
     let activated = if names.values().any(|(pid, _)| *pid == 1) {
         activated()
     } else {
@@ -251,10 +265,72 @@ fn address_of(text: &str) -> Option<IpAddr> {
         .map(|v6| Ipv6Addr::from(v6).into())
 }
 
+/// Formats `/proc/{pid}/{leaf}\0` into a stack buffer with no heap allocation.
+fn proc_pid_path(pid: u32, leaf: &[u8]) -> [u8; 32] {
+    let mut buf = [0u8; 32];
+    let prefix = b"/proc/";
+    let mut pos = prefix.len();
+    buf[..pos].copy_from_slice(prefix);
+
+    let mut digits = [0u8; 10];
+    let mut n = pid;
+    let mut d = digits.len();
+    loop {
+        d -= 1;
+        digits[d] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let num = &digits[d..];
+    buf[pos..pos + num.len()].copy_from_slice(num);
+    pos += num.len();
+    buf[pos] = b'/';
+    pos += 1;
+    buf[pos..pos + leaf.len()].copy_from_slice(leaf);
+    pos += leaf.len();
+    buf[pos] = 0;
+    buf
+}
+
+fn parse_socket_inode(target: &[u8]) -> Option<u64> {
+    let digits = target.strip_prefix(b"socket:[")?.strip_suffix(b"]")?;
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+    }
+    Some(value)
+}
+
+struct DirGuard(*mut libc::DIR);
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` came from a successful `fdopendir`, which owns its underlying fd.
+        unsafe {
+            libc::closedir(self.0);
+        }
+    }
+}
+
 /// The process behind each socket. A program that got its socket from systemd
 /// counts before systemd.
 fn names(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
     let mut names: HashMap<u64, (u32, String)> = HashMap::new();
+    if inodes.is_empty() {
+        return names;
+    }
+    let mut remaining = inodes.iter().filter(|&&inode| inode != 0).count();
+    if remaining == 0 {
+        return names;
+    }
     let mut pids: Vec<u32> = fs::read_dir("/proc")
         .into_iter()
         .flatten()
@@ -262,40 +338,78 @@ fn names(inodes: &HashSet<u64>) -> HashMap<u64, (u32, String)> {
         .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
         .collect();
     pids.sort_unstable();
-    for pid in pids {
-        let Ok(files) = fs::read_dir(format!("/proc/{pid}/fd")) else {
-            continue;
+    'pids: for pid in pids {
+        let fd_path = proc_pid_path(pid, b"fd");
+        // SAFETY: `fd_path` is NUL-terminated; `fdopendir` takes ownership of `dir_fd` on success.
+        let dir_fd = unsafe {
+            libc::open(
+                fd_path.as_ptr().cast(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
         };
-        for file in files.flatten() {
-            let Ok(target) = fs::read_link(file.path()) else {
+        if dir_fd < 0 {
+            continue;
+        }
+        let dir = unsafe { libc::fdopendir(dir_fd) };
+        if dir.is_null() {
+            unsafe {
+                libc::close(dir_fd);
+            }
+            continue;
+        }
+        let dir = DirGuard(dir);
+        let mut comm: Option<String> = None;
+        let mut link = [0u8; 64];
+        loop {
+            // SAFETY: `dir.0` is open for the duration of this loop; `d_name` is NUL-terminated.
+            let entry = unsafe { libc::readdir(dir.0) };
+            if entry.is_null() {
+                break;
+            }
+            let name_ptr = unsafe { (*entry).d_name.as_ptr() };
+            let first = unsafe { *name_ptr as u8 };
+            if !first.is_ascii_digit() {
+                continue;
+            }
+            let n = unsafe {
+                libc::readlinkat(dir_fd, name_ptr, link.as_mut_ptr().cast(), link.len())
+            };
+            if n <= 0 || n as usize == link.len() {
+                continue;
+            }
+            let Some(inode) = parse_socket_inode(&link[..n as usize]) else {
                 continue;
             };
-            let Some(inode) = target
-                .to_str()
-                .and_then(|t| t.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok())
-            else {
-                continue;
-            };
-            if !inodes.contains(&inode) || names.get(&inode).is_some_and(|(before, _)| *before != 1)
+            if inode == 0
+                || !inodes.contains(&inode)
+                || names.get(&inode).is_some_and(|(before, _)| *before != 1)
             {
                 continue;
             }
-            let name = clean(
-                fs::read_to_string(format!("/proc/{pid}/comm"))
-                    .unwrap_or_default()
-                    .trim(),
-            );
-            names.insert(
-                inode,
-                (
-                    pid,
-                    if name.is_empty() {
+            let name = match &comm {
+                Some(cached) => cached.clone(),
+                None => {
+                    let read = clean(
+                        fs::read_to_string(format!("/proc/{pid}/comm"))
+                            .unwrap_or_default()
+                            .trim(),
+                    );
+                    let resolved = if read.is_empty() {
                         UNKNOWN.to_owned()
                     } else {
-                        name
-                    },
-                ),
-            );
+                        read
+                    };
+                    comm = Some(resolved.clone());
+                    resolved
+                }
+            };
+            let prev = names.insert(inode, (pid, name));
+            if pid != 1 && prev.is_none_or(|(before, _)| before == 1) {
+                remaining -= 1;
+                if remaining == 0 {
+                    break 'pids;
+                }
+            }
         }
     }
     names
