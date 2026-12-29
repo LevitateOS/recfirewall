@@ -48,7 +48,7 @@ firewalld_processes() {
 	ours=$(readlink /proc/self/ns/net)
 	# One look at all command lines. This runs at every boot, and a look at each
 	# process by itself took two new processes for every one there is.
-	for dir in $(grep -lsF firewalld /proc/[0-9]*/cmdline); do
+	for dir in $(grep -alsF firewalld /proc/[0-9]*/cmdline); do
 		dir=${dir%/cmdline}
 		[ "$(stat -c %u "$dir" 2>/dev/null)" = 0 ] || continue
 		[ "$(readlink "$dir/ns/net" 2>/dev/null)" = "$ours" ] || continue
@@ -92,12 +92,12 @@ stop_firewalld() {
 
 start_post() {
 	local i=0
-	while [ "$i" -lt 900 ]; do
+	while [ "$i" -lt 4500 ]; do
 		if [ -e /run/recfirewall/service.json ]; then
 			stop_firewalld
 			return 0
 		fi
-		sleep 0.1
+		sleep 0.02
 		i=$((i + 1))
 	done
 	# It goes on trying. To fail here would have OpenRC note it as stopped, and

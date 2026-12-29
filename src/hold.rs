@@ -130,6 +130,15 @@ pub fn hold() -> anyhow::Result<()> {
     }
     let _ = fs::remove_file(report_path());
 
+    // Without systemd, recfirewall.service's seccomp/AF/namespace limits do
+    // not apply; apply the equivalent limits in-process on OpenRC.
+    #[cfg(target_arch = "x86_64")]
+    if !fs::exists("/run/systemd/system").unwrap_or(false) {
+        if let Err(error) = harden_in_process() {
+            eprintln!("recfirewall: could not apply in-process limits: {error}.");
+        }
+    }
+
     if let Err(error) = crate::firewalld::take_over() {
         eprintln!("The settings of firewalld were not taken over: {error:#}. The next start tries it again.");
     }
@@ -438,4 +447,108 @@ pub fn tell_to_load() -> Result<Report> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Applies the same syscall, address-family, namespace, and personality limits
+/// as `data/recfirewall.service` when running without systemd (OpenRC).
+#[cfg(target_arch = "x86_64")]
+fn harden_in_process() -> io::Result<()> {
+    const X86_64: u32 = 0xc000_003e;
+    const NAMESPACES: u32 = (libc::CLONE_NEWNS
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET) as u32;
+    const REFUSED: &[libc::c_long] = &[
+        libc::SYS_io_uring_setup,
+        libc::SYS_io_uring_enter,
+        libc::SYS_io_uring_register,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_ptrace,
+        libc::SYS_bpf,
+        libc::SYS_kexec_load,
+        libc::SYS_kexec_file_load,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_delete_module,
+        libc::SYS_perf_event_open,
+        libc::SYS_userfaultfd,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_keyctl,
+    ];
+    let step = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let load = |at: u32| step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, at, 0, 0);
+    let is = |val: u32, yes: u8, no: u8| step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, val, yes, no);
+    let ret = |action: u32| step(libc::BPF_RET | libc::BPF_K, action, 0, 0);
+    let refuse = |err: libc::c_int| ret(libc::SECCOMP_RET_ERRNO | err as u32);
+
+    // SAFETY: prctl(PR_SET_NO_NEW_PRIVS, 1) touches no memory.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut rules = vec![
+        load(4),
+        is(X86_64, 1, 0),
+        refuse(libc::EPERM),
+        load(0),
+        step(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K, 0x4000_0000, 0, 1),
+        refuse(libc::EPERM),
+        // clone3 flags live in user memory; fall back to clone so namespace flags are checked.
+        is(libc::SYS_clone3 as u32, 0, 1),
+        refuse(libc::ENOSYS),
+        is(libc::SYS_clone as u32, 0, 4),
+        load(16),
+        step(libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K, NAMESPACES, 0, 1),
+        refuse(libc::EPERM),
+        ret(libc::SECCOMP_RET_ALLOW),
+        // Restrict socket() to AF_NETLINK and AF_UNIX (matches recfirewall.service).
+        is(libc::SYS_socket as u32, 0, 5),
+        load(16),
+        is(libc::AF_NETLINK as u32, 2, 0),
+        is(libc::AF_UNIX as u32, 1, 0),
+        refuse(libc::EAFNOSUPPORT),
+        ret(libc::SECCOMP_RET_ALLOW),
+        // Allow personality(0xffffffff) queries, refuse changes.
+        is(libc::SYS_personality as u32, 0, 4),
+        load(16),
+        is(0xffff_ffff, 1, 0),
+        refuse(libc::EPERM),
+        ret(libc::SECCOMP_RET_ALLOW),
+    ];
+    for &call in REFUSED {
+        rules.extend([is(call as u32, 0, 1), refuse(libc::EPERM)]);
+    }
+    rules.push(ret(libc::SECCOMP_RET_ALLOW));
+    let program = libc::sock_fprog {
+        len: rules.len() as libc::c_ushort,
+        filter: rules.as_mut_ptr(),
+    };
+    // SAFETY: `program` and `rules` remain valid for the duration of the syscall.
+    if unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+            &raw const program,
+            0,
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
