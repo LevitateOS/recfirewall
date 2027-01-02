@@ -19,7 +19,7 @@ mod state;
 use std::io::Write;
 use std::process::ExitCode;
 
-use clap::{error::ErrorKind, Args, Parser, Subcommand};
+use clap::{error::ErrorKind, Parser, Subcommand};
 use serde::Serialize;
 
 use answer::{Error, Kind, Step};
@@ -32,24 +32,17 @@ use answer::{Error, Kind, Step};
     after_help = "Without a command: state."
 )]
 struct Cli {
+    /// Answer in JSON
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Option<Command>,
-}
-
-#[derive(Args)]
-struct Out {
-    /// Answer in JSON
-    #[arg(long)]
-    json: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// What can reach this computer now, and why
-    State {
-        #[command(flatten)]
-        out: Out,
-    },
+    State,
     /// Let a port in, or stop letting it in
     Change {
         /// open or close
@@ -68,8 +61,6 @@ enum Command {
         /// Who asks: person or agent. Found out by itself for an AI in a mark
         #[arg(long, value_name = "WHO")]
         by: Option<String>,
-        #[command(flatten)]
-        out: Out,
     },
     /// Can a device connect to this port, and if not, what stops it?
     Check {
@@ -78,23 +69,40 @@ enum Command {
         /// The address of the device that cannot connect
         #[arg(long, value_name = "ADDRESS", allow_hyphen_values = true)]
         from: Option<String>,
-        #[command(flatten)]
-        out: Out,
     },
     /// Load the file after an edit by hand
-    Load {
-        #[command(flatten)]
-        out: Out,
-    },
+    Load,
     /// The service: load the file and hold the rules
     Hold,
+}
+
+/// Whether `--json` was passed as a standalone flag (not after `--` and not as
+/// the value of `--from`, `--why`, or `--by`).
+fn wants_json_flag() -> bool {
+    let mut skip_value = false;
+    for arg in std::env::args_os().skip(1) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if arg == "--" {
+            break;
+        }
+        if arg == "--json" {
+            return true;
+        }
+        if matches!(arg.to_str(), Some("--from" | "--why" | "--by")) {
+            skip_value = true;
+        }
+    }
+    false
 }
 
 fn main() -> ExitCode {
     // Everybody may read what this writes, whatever the caller's shell says.
     // SAFETY: changes a number of this process.
     unsafe { libc::umask(0o022) };
-    let json = std::env::args_os().any(|argument| argument == "--json");
+    let json = wants_json_flag();
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error)
@@ -127,12 +135,11 @@ fn main() -> ExitCode {
             );
         }
     };
-    match cli.command.unwrap_or(Command::State {
-        out: Out { json: false },
-    }) {
-        Command::State { out } => {
+    let json = cli.json;
+    match cli.command.unwrap_or(Command::State) {
+        Command::State => {
             let answer = state::state();
-            say(&answer, out.json, || state_text(&answer))
+            say(&answer, json, || state_text(&answer))
         }
         Command::Change {
             action,
@@ -141,7 +148,6 @@ fn main() -> ExitCode {
             why,
             preview,
             by,
-            out,
         } => match change::change(&change::Ask {
             action,
             port,
@@ -150,20 +156,20 @@ fn main() -> ExitCode {
             by,
             preview,
         }) {
-            Ok(answer) => say(&answer, out.json, || answer.message.clone()),
-            Err(error) => fail(&error, out.json),
+            Ok(answer) => say(&answer, json, || answer.message.clone()),
+            Err(error) => fail(&error, json),
         },
-        Command::Check { port, from, out } => {
+        Command::Check { port, from } => {
             match check::check(port.as_deref(), from.as_deref()) {
-                Ok(answer) => say(&answer, out.json, || {
+                Ok(answer) => say(&answer, json, || {
                     answer.message.clone() + &steps(&answer.next)
                 }),
-                Err(error) => fail(&error, out.json),
+                Err(error) => fail(&error, json),
             }
         }
-        Command::Load { out } => match change::load() {
-            Ok(answer) => say(&answer, out.json, || answer.message.clone()),
-            Err(error) => fail(&error, out.json),
+        Command::Load => match change::load() {
+            Ok(answer) => say(&answer, json, || answer.message.clone()),
+            Err(error) => fail(&error, json),
         },
         Command::Hold => {
             if !paths::is_root() {

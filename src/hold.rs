@@ -432,12 +432,19 @@ pub fn tell_to_load() -> Result<Report> {
         )));
     }
     let end = Instant::now() + LIMIT;
+    let mut wait = Duration::from_millis(5);
     loop {
         // A load that was already under way read the file before this change.
-        if let Some(report) = report()
-            .filter(|report| report.pid == pid && report.loads > before && report.read == wanted)
-        {
-            return Ok(report);
+        if let Some(report) = report().filter(|report| report.pid == pid && report.loads > before) {
+            if report.read == wanted {
+                return Ok(report);
+            }
+            // Another edit replaced the file between our write and the reload.
+            return Err(Error::new(
+                Kind::Busy,
+                "The firewall file changed again before the service finished loading this change.",
+                vec![Step::state("Look at the rules that are active now.")],
+            ));
         }
         if running() != Some(pid) {
             return Err(gone());
@@ -445,7 +452,8 @@ pub fn tell_to_load() -> Result<Report> {
         if Instant::now() >= end {
             return Err(no_service("The service recfirewall does not answer."));
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(50));
     }
 }
 
